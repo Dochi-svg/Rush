@@ -23,4 +23,9 @@ class MainActivity : Activity() {
         super.onResume()
         gameView.resumeGame()
     }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        gameView.release()
+    }
 }

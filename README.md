@@ -1,34 +1,39 @@
 # Maglev Rush
 
-Game Android 2D (tampilan atas), kereta maglev di lintasan oval. Atur posisi magnet, daya, dan bentuk kereta
-untuk mengejar kecepatan mendekati cahaya. Semua gambar dibuat lewat kode, tanpa asset.
+Game Android: atur mekanisme kapsul maglev seperti sains asli dan kejar kecepatan mendekati cahaya.
+Tampilannya panel instrumen (angka dan slider), tanpa asset gambar atau suara. Gambar dibuat lewat Canvas,
+suara disintesis lewat kode.
 
 ## Cara main
 
-- **MAGNET**: posisi kumparan di depan kereta. Posisi terbaik bergeser saat kereta makin cepat,
-  dan jendela tepatnya makin sempit. Magnet hijau = efisien, merah = boros.
-- **DAYA**: dorongan dan daya tahan tikungan. Daya di atas 0,8 menggerus keutuhan kereta pelan-pelan.
-- **BENTUK**: tumpul = hambatan besar tapi tahan panas, runcing = hambatan kecil tapi cepat panas.
-- Bar tipis di bawah angka kecepatan adalah keutuhan kereta. Kereta berubah merah saat terlalu panas,
-  kuning saat beban tikungan melebihi batas.
+Atur lima parameter, ketuk **LUNCURKAN**, lalu terus sesuaikan saat kapsul makin cepat.
 
-Fisika: c = 1, momentum p, kecepatan v = p / sqrt(1 + p^2), jadi tidak ada batas buatan tapi tidak
-pernah tepat mencapai c. Logikanya ada di `Sim.kt` (tanpa dependensi Android) supaya gampang dipindah
-ke libGDX/SDL2 nanti.
+| Slider | Fungsi fisika |
+|---|---|
+| ARUS KUMPARAN | Gaya dorong motor linear sebanding dengan arus. Arus juga memanaskan koil (I²R). |
+| FASE MAGNET | Posisi medan terhadap kapsul. Posisi ideal bergeser saat makin cepat dan jendelanya menyempit. |
+| PENDINGIN KRIOGENIK | Memindahkan panas ke nitrogen cair (-196 °C). Pompanya memakai listrik. |
+| VAKUM TABUNG | Tekanan dari 1 atm sampai kerapatan antarbintang (skala log). Menurunkan hambatan dan panas udara. |
+| BENTUK HIDUNG | Runcing: hambatan kecil. Tumpul: panas aerodinamis lebih kecil. |
+
+Yang berlaku:
+- **Suhu (°C)**: hambatan koil naik bersama suhu (umpan balik positif). Di atas 500 °C struktur rusak, di atas 660 °C meleleh. Panas dibuang lewat pendingin aktif, radiasi, dan konveksi (hilang kalau di vakum).
+- **Tekanan dinamis**: batas struktur 60 kPa. Makin cepat, vakum harus makin tinggi.
+- **Daya**: daya terpakai = gaya x kecepatan, jadi makin cepat makin boros. Baterai terkuras lebih cepat, lalu dorongan dibatasi pasokan jalur (gaya = daya / kecepatan).
+- **Relativitas**: kecepatan v = c·u/√(1+u²), tidak pernah mencapai c. γ bisa terus naik tanpa batas dan yang membatasi hanya panas, daya, dan struktur.
+- **Kompresi waktu otomatis**: simulasi mempercepat waktu agar progres terasa, dan melambat saat bahaya. Waktu stasiun dan waktu kapsul ditampilkan terpisah (dilatasi waktu).
+- **Skala kecepatan**: km/jam, km/s, % c, lalu faktor Lorentz γ.
 
 ## Build lewat GitHub Actions
 
-1. Push repo ini ke GitHub.
-2. Tab **Actions** > **Build APK** > **Run workflow** (pilih debug).
-3. Unduh APK dari bagian **Artifacts** di run yang selesai, lalu pasang di HP.
-
-## Build lokal
-
-Butuh JDK 17 dan Android SDK (compileSdk 34), lalu: `gradle assembleDebug`.
-Atau buka folder ini di Android Studio.
+1. Push repo ke GitHub.
+2. Tab **Actions** > **Build APK** > **Run workflow**.
+3. Unduh APK dari **Artifacts**, lalu pasang di HP.
 
 ## Struktur
 
-- `app/src/main/java/com/example/maglevrush/Sim.kt`: simulasi fisika
-- `app/src/main/java/com/example/maglevrush/GameView.kt`: render Canvas dan input sentuh
-- `.github/workflows/build.yml`: workflow dispatch untuk build APK
+- `Sim.kt`: simulasi fisika (tanpa dependensi Android, mudah dipindah ke libGDX/SDL2)
+- `Fmt.kt`: pemformat angka (awalan SI, skala kecepatan, durasi)
+- `Sound.kt`: suara sintetis (dengung motor, desis udara, bip peringatan, ledakan)
+- `GameView.kt`: panel instrumen dan input sentuh
+- `.github/workflows/build.yml`: workflow dispatch

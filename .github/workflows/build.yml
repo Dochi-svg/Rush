@@ -49,5 +49,3 @@ jobs:
         with:
           name: maglev-rush-${{ inputs.build_type }}
           path: app/build/outputs/apk/**/*.apk
-
-
