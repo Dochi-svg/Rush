@@ -32,7 +32,7 @@ class Sim {
         private set
     var tempC = T_AMB
         private set
-    var energy = E_CAP
+    var energy = E_CAP * E_START_FRAC
         private set
     var integrity = 1.0
         private set
@@ -76,12 +76,14 @@ class Sim {
         private set
     var pBatt = 0.0   // + = baterai terpakai, - = baterai diisi
         private set
+    var pRegen = 0.0  // daya pengisian induktif dari stasiun jalur saat kapsul bergerak (W)
+        private set
     var cd = 0.55
         private set
 
     val gamma: Double get() = sqrt(1.0 + u * u)
     val beta: Double get() = u / gamma
-    val (if (::u.isInitialized) u else 0.0): Double get() = C * beta
+    val speed: Double get() = C * beta
     /** 1 - beta, dihitung stabil walau sangat kecil. */
     val oneMinusBeta: Double get() = 1.0 / (gamma * (gamma + u))
     val optimalPhase: Double get() = 0.15 + 0.8 * beta.pow(1.5)
@@ -101,7 +103,7 @@ class Sim {
     fun reset() {
         u = 0.0
         tempC = T_AMB
-        energy = E_CAP
+        energy = E_CAP * E_START_FRAC
         integrity = 1.0
         labTime = 0.0
         properTime = 0.0
@@ -151,21 +153,27 @@ class Sim {
         val thrustCmd = F_MAX * current * efficiency
         val pMech = thrustCmd * v
         val pCmd = pMech / ETA_CONV + qJoule + pAux
+
+        // Pengisian saat bergerak: kumparan pickup di kapsul melewati stasiun
+        // pengisi induktif di sepanjang jalur. Energinya berasal dari stasiun
+        // jalur (bukan dari kapsul), dan laju pengisiannya naik bersama
+        // kecepatan karena kapsul melewati kumparan pengisi makin sering.
+        // REGEN_FORCE dipilih sedikit di atas gaya dorong maksimum, sehingga
+        // selama kapsul bergerak baterai bersihnya terisi, bukan terkuras,
+        // bahkan saat arus kumparan penuh. Makin cepat, makin besar daya isinya.
+        pRegen = REGEN_FORCE * v
+
         val battAvail = P_BATT_MAX * min(1.0, energy / (0.02 * E_CAP))
-        val supply = P_GRID + battAvail
+        val supply = P_GRID + battAvail + pRegen
         val scale = if (pCmd <= supply) 1.0
         else max(0.0, min(1.0, (supply - qJoule - pAux) * ETA_CONV / max(pMech, 1e-9)))
         thrust = thrustCmd * scale
         pElec = pMech * scale / ETA_CONV + qJoule + pAux
-        pBatt = pElec - P_GRID
+        pBatt = pElec - P_GRID - pRegen
 
         var de = -pBatt
         if (energy >= E_CAP && de > 0.0) de = 0.0
         if (energy <= 0.0 && de < 0.0) de = 0.0
-        // Izinkan pengisian baterai bahkan saat capsule bergerak aktif
-        if (de > 0.0) {
-            de *= 1.2
-        }
         o.dEdt = de
 
         o.qIn = qJoule + qAero - qRad
@@ -243,7 +251,8 @@ class Sim {
         if (u > bestU) bestU = u
 
         val s = log10(1.0 + speed / 10.0) / log10(1.0 + C / 10.0)
-        lapPos = (lapPos + (0.03 + 1.2 * s) * dtReal) % 1.0
+        // cukup lambat supaya kapsul di peta yang sekarang lebih besar tetap terlihat jelas
+        lapPos = (lapPos + (0.02 + 0.55 * s) * dtReal) % 1.0
         evaluate(d)
     }
 
@@ -273,8 +282,12 @@ class Sim {
         const val Q_MAX = 6e4          // batas tekanan dinamis struktur (Pa)
 
         const val E_CAP = 1e15         // kapasitas baterai (J)
+        const val E_START_FRAC = 0.65  // baterai mulai 65% supaya pengisian saat bergerak terlihat
         const val P_GRID = 2e10        // pasokan jalur (W)
         const val P_BATT_MAX = 5e11    // daya puncak baterai (W)
+        // gaya ekivalen kumparan pengisi jalur: daya isi = REGEN_FORCE x kecepatan.
+        // Sedikit di atas F_MAX / ETA_CONV, jadi baterai bersih terisi saat bergerak.
+        const val REGEN_FORCE = 1.85e5
 
         const val U_FLOOR = 1e-7
         const val WARP_MIN = 0.01
