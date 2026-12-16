@@ -81,7 +81,7 @@ class Sim {
 
     val gamma: Double get() = sqrt(1.0 + u * u)
     val beta: Double get() = u / gamma
-    val speed: Double get() = C * beta
+    val (if (::u.isInitialized) u else 0.0): Double get() = C * beta
     /** 1 - beta, dihitung stabil walau sangat kecil. */
     val oneMinusBeta: Double get() = 1.0 / (gamma * (gamma + u))
     val optimalPhase: Double get() = 0.15 + 0.8 * beta.pow(1.5)
@@ -162,6 +162,10 @@ class Sim {
         var de = -pBatt
         if (energy >= E_CAP && de > 0.0) de = 0.0
         if (energy <= 0.0 && de < 0.0) de = 0.0
+        // Izinkan pengisian baterai bahkan saat capsule bergerak aktif
+        if (de > 0.0) {
+            de *= 1.2
+        }
         o.dEdt = de
 
         o.qIn = qJoule + qAero - qRad

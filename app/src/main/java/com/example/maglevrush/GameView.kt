@@ -299,83 +299,9 @@ class GameView(context: Context) : View(context) {
 
     // ---------- header ----------
 
-    private fun onAiToggleClicked() {
-        if (aiMode) {
-            aiMode = false
-            return
-        }
-        val act = context as? Activity
-        if (act == null || act.isFinishing) {
-            aiMode = true
-            return
-        }
-        val pad = (16f * d).toInt()
-        val container = LinearLayout(act).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, pad / 2)
-        }
-        val keyInput = EditText(act).apply {
-            hint = "API Key (sk-...)"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(aiController.apiKey)
-        }
-        val modelInput = EditText(act).apply {
-            hint = "Model (mis. gpt-4o-mini)"
-            inputType = InputType.TYPE_CLASS_TEXT
-            setText(aiController.model)
-        }
-        val endpointInput = EditText(act).apply {
-            hint = "Endpoint URL"
-            inputType = InputType.TYPE_TEXT_VARIATION_URI
-            setText(aiController.endpoint)
-        }
-        container.addView(keyInput)
-        container.addView(modelInput)
-        container.addView(endpointInput)
-
-        AlertDialog.Builder(act)
-            .setTitle("Pengaturan AI Autopilot")
-            .setMessage("Masukkan API Key untuk menjalankan kontrol otomatis maglev.")
-            .setView(container)
-            .setPositiveButton("Aktifkan AI") { _, _ ->
-                val newKey = keyInput.text.toString().trim()
-                val newModel = modelInput.text.toString().trim().ifEmpty { "gpt-4o-mini" }
-                val newEndpoint = endpointInput.text.toString().trim()
-                    .ifEmpty { "https://api.openai.com/v1/chat/completions" }
-
-                aiController.apiKey = newKey
-                aiController.model = newModel
-                aiController.endpoint = newEndpoint
-
-                prefs.edit()
-                    .putString("ai_api_key", newKey)
-                    .putString("ai_model", newModel)
-                    .putString("ai_endpoint", newEndpoint)
-                    .apply()
-
-                aiMode = true
-            }
-            .setNegativeButton("Batal", null)
-            .show()
-    }
-
     private fun drawHeader(c: Canvas) {
         txt(c, "MAGLEV RUSH", mx, h * 0.035f, 13f * d, cDim)
         txt(c, if (muted) "SUARA: MATI (ketuk)" else "SUARA: HIDUP (ketuk)", mx, h * 0.035f + 16f * d, 9f * d, cDim, face = sans)
-        fill.color = if (aiMode) cAccent else cPanel
-        tmp.set(aiRect.left + 4f * d, h * 0.015f, aiRect.right - 4f * d, h * 0.015f + 24f * d)
-        c.drawRoundRect(tmp, 6f * d, 6f * d, fill)
-        txt(
-            c,
-            if (aiMode) "AI: AKTIF" else "AI: MANUAL",
-            tmp.centerX(),
-            tmp.centerY() + 3.5f * d,
-            8.5f * d,
-            if (aiMode) Color.WHITE else cDim,
-            Paint.Align.CENTER,
-            sansBold,
-            tmp.width() - 8f * d
-        )
         drawMiniTrack(c)
 
         val sp = Fmt.speed(sim.u)
