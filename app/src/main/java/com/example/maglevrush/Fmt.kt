@@ -2,16 +2,13 @@ package com.example.maglevrush
 
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
-import kotlin.math.sqrt
 
 /** Pemformat angka: awalan SI otomatis, skala kecepatan, durasi, jarak. */
 object Fmt {
-    private const val C = Sim.C
     private const val LY = 9.4607e15
     private const val YEAR = 31_557_600.0
     private val PREFIX = arrayOf("y", "z", "a", "f", "p", "n", "µ", "m", "", "k", "M", "G", "T", "P", "E", "Z", "Y")
@@ -71,29 +68,20 @@ object Fmt {
         else -> f("%.1e Pa", p)
     }
 
-    fun gammaText(g: Double): String {
-        if (g < 1000.0) return f("%,.1f", g)
-        val e = floor(log10(g)).toInt()
-        return f("%.2f×10^%d", g / 10.0.pow(e), e)
+    /** Kecepatan nyata: km/jam, m/s, dan bilangan Mach terhadap udara 20 °C. */
+    fun speed(v: Double): SpeedInfo {
+        val kmh = v * 3.6
+        val mach = v / Sim.SPEED_OF_SOUND
+        val alt = f("%,.1f m/s   |   Mach %.2f", v, mach)
+        return SpeedInfo("km/jam", f("%,.0f km/jam", kmh), alt)
     }
 
-    /** Tangga skala kecepatan: km/jam, km/s, % c, lalu faktor Lorentz tanpa batas. */
-    fun speed(u: Double): SpeedInfo {
-        val g = sqrt(1.0 + u * u)
-        val v = C * u / g
-        val kmh = v * 3.6
-        val oneMinus = 1.0 / (g * (g + u))
-        val alt = (if (g < 50.0) si(v, "m/s") else "c − " + si(oneMinus * C, "m/s")) +
-            "   |   γ " + gammaText(g)
-        return when {
-            kmh < 100_000.0 -> SpeedInfo("km/jam", f("%,.0f km/jam", kmh), alt)
-            v < 3.0e6 -> SpeedInfo("km/s", f("%,.1f km/s", v / 1000.0), alt)
-            g < 30.0 -> {
-                val nines = -log10(oneMinus)
-                val dec = (ceil(nines).toInt() + 2).coerceIn(4, 12)
-                SpeedInfo("% c", f("%.${dec}f%% c", (1.0 - oneMinus) * 100.0), alt)
-            }
-            else -> SpeedInfo("faktor Lorentz γ", "γ = " + gammaText(g), alt)
-        }
+    /** Peluang kecil ditampilkan tanpa membulatkannya menjadi nol. */
+    fun percent(p: Double): String = when {
+        p <= 0.0 -> "0%"
+        p < 0.0001 -> f("%.2e%%", p * 100.0)
+        p < 0.01 -> f("%.3f%%", p * 100.0)
+        p < 0.1 -> f("%.2f%%", p * 100.0)
+        else -> f("%.1f%%", p * 100.0)
     }
 }

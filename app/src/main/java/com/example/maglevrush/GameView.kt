@@ -18,7 +18,6 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -98,7 +97,7 @@ class GameView(context: Context) : View(context) {
     private class Cell(val label: String, val value: String, val color: Int)
 
     private val sliderLabels = arrayOf(
-        "ARUS KUMPARAN", "FASE MAGNET", "PENDINGIN KRIOGENIK", "VAKUM TABUNG", "BENTUK HIDUNG  (tumpul ke runcing)"
+        "ARUS KUMPARAN", "FASE MAGNET (sudut beban)", "PENDINGIN CAIR", "VAKUM TABUNG", "BENTUK HIDUNG  (tumpul ke runcing)"
     )
 
     init {
@@ -126,11 +125,11 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun loadBest(): Double =
-        java.lang.Double.longBitsToDouble(prefs.getLong("bestU", java.lang.Double.doubleToRawLongBits(0.0)))
+        java.lang.Double.longBitsToDouble(prefs.getLong("bestSpeedV3", java.lang.Double.doubleToRawLongBits(0.0)))
 
     private fun saveBest() {
-        if (sim.bestU > loadBest()) {
-            prefs.edit().putLong("bestU", java.lang.Double.doubleToRawLongBits(sim.bestU)).apply()
+        if (sim.bestSpeed > loadBest()) {
+            prefs.edit().putLong("bestSpeedV3", java.lang.Double.doubleToRawLongBits(sim.bestSpeed)).apply()
         }
     }
 
@@ -415,13 +414,9 @@ class GameView(context: Context) : View(context) {
 
     private fun onCrash(now: Long) {
         crashNanos = now
-        crashCause = when {
-            sim.tempC > Sim.T_LIM -> "Panas berlebih: struktur meleleh"
-            sim.dynQ > Sim.Q_MAX -> "Tekanan dinamis melewati batas struktur"
-            else -> "Kerusakan struktur"
-        }
+        crashCause = sim.failureCause.ifBlank { "Kegagalan kapsul" }
         saveBest()
-        if (!muted) sound.boom = 1.0
+        if (!muted && sim.destroyed) sound.boom = 1.0
     }
 
     private fun updateSound() {
@@ -432,13 +427,15 @@ class GameView(context: Context) : View(context) {
             sound.beepHz = 0.0
             return
         }
-        val s = log10(1.0 + sim.speed / 10.0) / log10(1.0 + Sim.C / 10.0)
-        sound.freq = 55.0 + 520.0 * s
-        sound.amp = 0.04 + 0.30 * sim.current * sim.efficiency
-        sound.noise = (sim.dynQ / Sim.Q_MAX).coerceIn(0.0, 1.0) * 0.8
+        val s = (sim.speed / 380.0).coerceIn(0.0, 1.0)
+        sound.freq = 55.0 + 420.0 * s
+        sound.amp = 0.04 + 0.28 * sim.currentActual * max(0.0, sim.efficiency)
+        sound.noise = (sim.dynQ / Sim.Q_DESIGN).coerceIn(0.0, 1.0) * 0.8
         when {
-            sim.tempC > 420.0 || sim.integrity < 0.4 -> { sound.beepHz = 1300.0; sound.beepRate = 8.0 }
-            sim.tempC > 350.0 -> { sound.beepHz = 880.0; sound.beepRate = 3.0 }
+            sim.tempCoil > 130.0 || sim.gapMm < 2.5 || sim.riskPerHour > 0.05 ->
+                { sound.beepHz = 1300.0; sound.beepRate = 8.0 }
+            sim.tempCoil > 105.0 || sim.tempBatt > 55.0 || sim.activeFault.isNotEmpty() ->
+                { sound.beepHz = 880.0; sound.beepRate = 3.0 }
             else -> sound.beepHz = 0.0
         }
     }
@@ -470,8 +467,8 @@ class GameView(context: Context) : View(context) {
 
     private fun tempColor(t: Double): Int = when {
         t < 0.0 -> Color.rgb(90, 170, 255)
-        t < 200.0 -> cOk
-        t < 400.0 -> cWarn
+        t < 95.0 -> cOk
+        t < 130.0 -> cWarn
         else -> cBad
     }
 
@@ -483,12 +480,12 @@ class GameView(context: Context) : View(context) {
         drawMiniTrack(c)
         drawAiControls(c)
 
-        val sp = Fmt.speed(sim.u)
+        val sp = Fmt.speed(sim.speed)
         txt(c, "KECEPATAN  ·  skala " + sp.scale, mx, h * 0.156f, 10.5f * d, cDim)
         txt(c, "WAKTU " + Fmt.warp(sim.warp), w - mx, h * 0.156f, 10.5f * d, cDim, Paint.Align.RIGHT)
         txt(c, sp.main, w / 2f, h * 0.201f, 38f * d, Color.WHITE, Paint.Align.CENTER, mono, w * 0.92f)
         txt(c, sp.alt, w / 2f, h * 0.224f, 11.5f * d, cDim, Paint.Align.CENTER, mono, w * 0.94f)
-        txt(c, "REKOR  " + Fmt.speed(sim.bestU).main, w / 2f, h * 0.242f, 12f * d, cGold, Paint.Align.CENTER, mono, w * 0.9f)
+        txt(c, "REKOR  " + Fmt.speed(sim.bestSpeed).main, w / 2f, h * 0.242f, 12f * d, cGold, Paint.Align.CENTER, mono, w * 0.9f)
 
         if (!launched && !sim.crashed) {
             fill.color = cAccent
@@ -521,16 +518,22 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun hint(): Pair<String, Int> {
-        val q = sim.dynQ / Sim.Q_MAX
         return when {
-            sim.tempC > 450.0 -> "SUHU KRITIS: naikkan PENDINGIN atau kurangi ARUS" to cBad
-            q > 1.0 -> "TEKANAN DINAMIS MELEWATI BATAS: naikkan VAKUM" to cBad
-            q > 0.75 -> "Tekanan dinamis tinggi: naikkan VAKUM" to cWarn
-            sim.tempC > 350.0 -> "Suhu naik: PENDINGIN, VAKUM, atau hidung TUMPUL" to cWarn
-            sim.efficiency < 0.5 && sim.current > 0.1 -> "Fase tidak selaras: geser FASE MAGNET" to cWarn
-            sim.pBatt < 0.0 && sim.speed > 0.0 ->
-                "Baterai mengisi dari jalur ▲ " + Fmt.si(-sim.pBatt, "W") to cOk
-            else -> "Kapsul stabil" to cOk
+            sim.tempBatt > 60.0 -> "BATERAI PANAS: risiko thermal runaway naik" to cBad
+            sim.tempCoil > 140.0 -> "KOIL KRITIS: magnet mulai demagnetisasi, kurangi ARUS" to cBad
+            sim.gapMm < 2.5 -> "CELAH LEVITASI TIPIS: kurangi kecepatan / beban lateral" to cBad
+            sim.riskPerHour > 0.05 ->
+                "Risiko gagal kritis " + Fmt.percent(sim.riskPerHour) + "/jam" to cBad
+            sim.activeFault.isNotEmpty() -> "Fault aktif: " + sim.activeFault to cWarn
+            sim.tempCoil > 105.0 -> "Koil panas: naikkan PENDINGIN atau kurangi ARUS" to cWarn
+            sim.pressure > 2000.0 && sim.speed > 150.0 ->
+                "Tekanan tabung tinggi untuk kecepatan ini: naikkan VAKUM" to cWarn
+            sim.efficiency < 0.55 && sim.current > 0.1 ->
+                "Sudut beban motor tidak selaras: geser FASE MAGNET" to cWarn
+            sim.lateralAccel > 9.0 -> "Beban lateral tinggi: v²/R mendekati batas pemandu" to cWarn
+            sim.pBatt < 0.0 && sim.speed > 2.0 ->
+                "Baterai mengisi dari pickup jalur ▲ " + Fmt.si(-sim.pBatt, "W") to cOk
+            else -> "Kapsul stabil · risiko gagal " + Fmt.percent(sim.riskPerHour) + "/jam" to cOk
         }
     }
 
@@ -603,12 +606,12 @@ class GameView(context: Context) : View(context) {
     private fun drawGauges(c: Canvas) {
         val colW = (w - 2f * mx) / 3f
         val items = arrayOf(
-            Triple("SUHU", Fmt.f("%.0f °C", sim.tempC), ((sim.tempC + 200.0) / 900.0).toFloat()),
+            Triple("SUHU KOIL", Fmt.f("%.0f °C", sim.tempCoil), (sim.tempCoil / 180.0).toFloat()),
             Triple("UTUH", Fmt.f("%.0f%%", sim.integrity * 100.0), sim.integrity.toFloat()),
             Triple(
                 if (launched && sim.pBatt < 0.0) "BATERAI ▲ ISI" else "BATERAI",
-                Fmt.f("%.0f%%", sim.energy / Sim.E_CAP * 100.0),
-                (sim.energy / Sim.E_CAP).toFloat()
+                Fmt.f("%.1f%%", sim.soc * 100.0),
+                sim.soc.toFloat()
             )
         )
         for (i in 0..2) {
@@ -617,9 +620,9 @@ class GameView(context: Context) : View(context) {
             val (label, value, frac) = items[i]
             txt(c, label, x0, gaugeTop + 10f * d, 9.5f * d, cDim)
             val col = when (i) {
-                0 -> tempColor(sim.tempC)
+                0 -> tempColor(sim.tempCoil)
                 1 -> lerpColor(cBad, cOk, sim.integrity.toFloat())
-                else -> lerpColor(cBad, cAccent, (sim.energy / Sim.E_CAP).toFloat() * 2f)
+                else -> lerpColor(cBad, cAccent, sim.soc.toFloat() * 2f)
             }
             txt(c, value, x1, gaugeTop + 10f * d, 11f * d, col, Paint.Align.RIGHT, mono)
 
@@ -631,7 +634,7 @@ class GameView(context: Context) : View(context) {
             tmp.set(x0, by, x0 + (x1 - x0) * frac.coerceIn(0f, 1f), by + 6f * d)
             c.drawRoundRect(tmp, 3f * d, 3f * d, fill)
             if (i == 0) {
-                val tx = x0 + (x1 - x0) * ((Sim.T_LIM + 200.0) / 900.0).toFloat()
+                val tx = x0 + (x1 - x0) * (Sim.T_COIL_LIMIT / 180.0).toFloat()
                 stroke.color = cBad
                 stroke.strokeWidth = 1.5f * d
                 c.drawLine(tx, by - 3f * d, tx, by + 9f * d, stroke)
@@ -640,25 +643,32 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawGrid(c: Canvas) {
-        val q = sim.dynQ / Sim.Q_MAX
-        val batt = if (sim.pBatt >= 0.0) "pakai ▼ " + Fmt.si(sim.pBatt, "W") else "isi ▲ " + Fmt.si(-sim.pBatt, "W")
-        val qCol = if (q > 1.0) cBad else if (q > 0.75) cWarn else Color.WHITE
+        val batt = if (sim.pBatt >= 0.0) "pakai ▼ " + Fmt.si(sim.pBatt, "W")
+        else "isi ▲ " + Fmt.si(-sim.pBatt, "W")
+        val riskCol = when {
+            sim.riskPerHour > 0.05 -> cBad
+            sim.riskPerHour > 0.005 -> cWarn
+            else -> cOk
+        }
         val cells = listOf(
-            Cell("HAMBATAN KOIL", Fmt.si(sim.rCoil, "Ω"), Color.WHITE),
-            Cell("EFISIENSI FASE", Fmt.f("%.0f%%", sim.efficiency * 100.0),
-                lerpColor(cBad, cOk, sim.efficiency.toFloat())),
             Cell("GAYA DORONG", Fmt.si(sim.thrust, "N"), Color.WHITE),
             Cell("GAYA HAMBAT", Fmt.si(sim.drag, "N"), Color.WHITE),
-            Cell("DAYA TERPAKAI", Fmt.si(sim.pElec, "W"), Color.WHITE),
-            Cell("BATERAI", batt, if (sim.pBatt > 0.0) cWarn else cOk),
-            Cell("PENGISIAN JALUR", Fmt.si(sim.pRegen, "W"), cOk),
-            Cell("TEKANAN UDARA", Fmt.pressure(sim.pressure), Color.WHITE),
-            Cell("TEKANAN DINAMIS", Fmt.f("%.0f%% batas", q * 100.0), qCol),
-            Cell("PANAS MASUK", Fmt.si(sim.qAero + sim.qJoule, "W"), Color.WHITE),
-            Cell("PENDINGINAN", Fmt.si(sim.qCool, "W"), Color.rgb(90, 170, 255)),
-            Cell("WAKTU STASIUN", Fmt.duration(sim.labTime), Color.WHITE),
-            Cell("WAKTU KAPSUL", Fmt.duration(sim.properTime), Color.WHITE),
-            Cell("JARAK", Fmt.distance(sim.distance), Color.WHITE)
+            Cell("DAYA TOTAL", Fmt.si(sim.pElec, "W"), Color.WHITE),
+            Cell("BATERAI 50 kWh", batt, if (sim.pBatt > 0.0) cWarn else cOk),
+            Cell("PICKUP JALUR", Fmt.si(sim.pRegen, "W"), cOk),
+            Cell("TEKANAN TABUNG", Fmt.pressure(sim.pressure), Color.WHITE),
+            Cell("SUHU KULIT", Fmt.f("%.0f °C", sim.tempSkin),
+                if (sim.tempSkin > 150.0) cBad else Color.WHITE),
+            Cell("SUHU BATERAI", Fmt.f("%.0f °C", sim.tempBatt),
+                if (sim.tempBatt > 55.0) cBad else Color.WHITE),
+            Cell("AKSELERASI", Fmt.f("%.2f g", sim.accel / Sim.G), Color.WHITE),
+            Cell("LATERAL v²/R", Fmt.f("%.2f g", sim.lateralAccel / Sim.G),
+                if (sim.lateralAccel > 9.0) cWarn else Color.WHITE),
+            Cell("CELAH LEVITASI", Fmt.f("%.1f mm", sim.gapMm),
+                if (sim.gapMm < 3.5) cBad else Color.WHITE),
+            Cell("TEKANAN DINAMIS", Fmt.pressure(sim.dynQ), Color.WHITE),
+            Cell("RISIKO GAGAL/JAM", Fmt.percent(sim.riskPerHour), riskCol),
+            Cell("PELUANG GAGAL MISI", Fmt.percent(sim.missionFailureProb), riskCol)
         )
         val colW = (w - 2f * mx) / 2f
         val labelSize = min(9.5f * d, rowH * 0.22f)
@@ -682,11 +692,12 @@ class GameView(context: Context) : View(context) {
     // ---------- slider ----------
 
     private fun sliderText(i: Int): String = when (i) {
-        0 -> Fmt.f("%.0f%%   %,.0f A", sim.current * 100.0, sim.current * Sim.I_RATED)
-        1 -> Fmt.f("%.0f%%   efisiensi %.0f%%", sim.phase * 100.0, sim.efficiency * 100.0)
-        2 -> Fmt.f("%.0f%%   koolan %.0f °C", sim.cooling * 100.0, Sim.T_COOLANT)
-        3 -> Fmt.pressure(sim.pressure)
-        else -> Fmt.f("%.0f%%   Cd %.2f", sim.nose * 100.0, sim.cd)
+        0 -> Fmt.f("%.0f%%   %,.0f A", sim.current * 100.0, sim.currentActual * Sim.I_RATED)
+        1 -> Fmt.f("sudut %.0f°  efisiensi %.0f%%", sim.loadAngleDeg, sim.efficiency * 100.0)
+        2 -> Fmt.f("%.0f%%   buang %s", sim.cooling * 100.0, Fmt.si(sim.qCool, "W"))
+        3 -> Fmt.pressure(sim.pressure) + "  (set " +
+            Fmt.pressure(Sim.P_ATM * Math.pow(10.0, -4.0 * sim.vacuum)) + ")"
+        else -> Fmt.f("%.0f%%   Cd %.2f", sim.noseActual * 100.0, sim.cd)
     }
 
     private fun drawSliders(c: Canvas) {
@@ -721,10 +732,10 @@ class GameView(context: Context) : View(context) {
         fill.color = Color.argb(205, 0, 0, 0)
         c.drawRect(0f, 0f, w, h, fill)
 
-        txt(c, "KAPSUL HANCUR", w / 2f, h * 0.34f, 26f * d, cBad, Paint.Align.CENTER)
+        txt(c, if (sim.destroyed) "KAPSUL HANCUR" else "BERHENTI DARURAT", w / 2f, h * 0.34f, 26f * d, cBad, Paint.Align.CENTER)
         txt(c, crashCause, w / 2f, h * 0.34f + 28f * d, 13f * d, Color.WHITE, Paint.Align.CENTER, sans, w * 0.9f)
-        txt(c, "Puncak  " + Fmt.speed(sim.bestU).main, w / 2f, h * 0.34f + 62f * d, 17f * d, cGold, Paint.Align.CENTER, mono, w * 0.9f)
-        txt(c, "Waktu stasiun  " + Fmt.duration(sim.labTime), w / 2f, h * 0.34f + 88f * d, 12f * d, cDim, Paint.Align.CENTER, mono, w * 0.9f)
+        txt(c, "Puncak  " + Fmt.speed(sim.bestSpeed).main, w / 2f, h * 0.34f + 62f * d, 17f * d, cGold, Paint.Align.CENTER, mono, w * 0.9f)
+        txt(c, "Waktu misi  " + Fmt.duration(sim.labTime) + "  ·  peluang gagal misi " + Fmt.percent(sim.missionFailureProb), w / 2f, h * 0.34f + 88f * d, 12f * d, cDim, Paint.Align.CENTER, mono, w * 0.9f)
         if (System.nanoTime() - crashNanos > 800_000_000L) {
             txt(c, "Ketuk untuk mengulang", w / 2f, h * 0.34f + 124f * d, 14f * d, Color.WHITE, Paint.Align.CENTER)
         }

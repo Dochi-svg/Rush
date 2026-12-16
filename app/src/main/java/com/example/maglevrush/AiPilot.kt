@@ -8,6 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.min
 
 /**
@@ -59,69 +60,68 @@ data class AiTargets(
 object AiPilot {
 
     /**
-     * Parameter aman tercepat menurut fisika simulasi:
-     * arus penuh, fase tepat di titik optimum, pendingin penuh (koil dingin =
-     * hambatan kecil), vakum cukup tinggi agar tekanan dinamis dan panas
-     * aerodinamis jauh di bawah batas, bentuk hidung menyesuaikan kecepatan.
+     * Autopilot lokal berbasis batas rekayasa nyata:
+     * target jelajah ±330 m/s (1.188 km/jam), akselerasi dibatasi ±4,5 m/s²,
+     * suhu koil dijaga di bawah batas magnet, tekanan tabung sekitar
+     * 50-400 Pa, dan risiko kegagalan dijaga rendah. AI tidak memakai arus
+     * penuh hanya karena bisa: arus berlebih berarti panas I²R, beban
+     * lateral, dan peluang fault yang naik eksponensial.
      */
     fun localTargets(sim: Sim): AiTargets {
-        // hidung runcing enak di awal, tapi pada kecepatan ekstrem panas
-        // aerodinamis yang membatasi, dan hidung tumpul membuang panas jauh
-        // lebih sedikit sementara gaya hambatnya tetap jauh di bawah gaya
-        // dorong di vakum tinggi
-        val nose = if (sim.u > 0.5 || sim.qAero > 1e6 || sim.tempC > 250.0) 0.12 else 0.85
+        val targetSpeed = when {
+            sim.tempCoil > 110.0 || sim.tempSkin > 110.0 || sim.gapMm < 3.5 -> 220.0
+            sim.activeFault.isNotEmpty() -> 260.0
+            else -> 330.0
+        }
+        val desiredAccel = ((targetSpeed - sim.speed) / 14.0).coerceIn(-1.5, 4.5)
+        val neededThrust = max(0.0, Sim.M0 * desiredAccel + sim.drag + 80.0)
+        var current = (neededThrust / Sim.F_RATED).coerceIn(0.0, 0.72)
+        if (sim.tempCoil > 120.0) current = min(current, 0.15)
+        else if (sim.tempCoil > 95.0) current = min(current, 0.35)
+        if (sim.lateralAccel > 9.0) current = min(current, 0.20)
+        if (sim.riskPerHour > 0.02) current = min(current, 0.25)
 
-        // vakum minimum dari dua syarat sekaligus:
-        // 1) tekanan dinamis <= 45% batas struktur
-        // 2) panas aerodinamis <= 3 MW, jauh di bawah kemampuan pendingin
-        // Syarat panas biasanya yang menentukan, dan harus dihitung dari
-        // keadaan 1 atm lalu diskalakan logaritmik seperti slider vakum.
-        val dynAtm = 0.5 * Sim.RHO0 * Sim.C * Sim.C * sim.u * sim.u
-        val needDyn = if (dynAtm <= 0.45 * Sim.Q_MAX) 0.0
-        else log10(dynAtm / (0.45 * Sim.Q_MAX)) / 21.0
-        val heatFactor = 0.02 + 0.5 * nose * nose
-        val cd = 1.0 - 0.9 * nose
-        val qAeroAtm = heatFactor * dynAtm * cd * Sim.A_FRONT * sim.speed
-        val needHeat = if (qAeroAtm <= 3e6) 0.0 else log10(qAeroAtm / 3e6) / 21.0
-        // beri margin, dan naikkan lebih awal sebelum kecepatan membesar
-        val vacuum = max(needDyn, needHeat).plus(0.03).coerceIn(0.35, 1.0)
+        // tekanan sasaran turun bersama kecepatan; slider vakum logaritmik
+        // 0 = 101.325 Pa, 1 = ±10 Pa, jadi slider = log10(p_atm/p) / 4
+        val pDesired = (7.5e6 / max(sim.speed, 80.0).pow(2)).coerceIn(50.0, 150.0)
+        val vacuum = (log10(Sim.P_ATM / pDesired) / 4.0).coerceIn(0.70, 0.95)
 
-        // kalau suhu sudah tinggi, turunkan arus sebentar sampai dingin lagi
-        val current = when {
-            sim.tempC > 430.0 -> 0.35
-            sim.tempC > 360.0 -> 0.65
-            else -> 1.0
+        val cooling = max(
+            (0.05 + (sim.tempCoil - 35.0) / 60.0),
+            (sim.tempBatt - 30.0) / 40.0
+        ).coerceIn(0.05, 1.0)
+        val nose = when {
+            sim.tempSkin > 90.0 -> 0.25
+            sim.speed > 280.0 -> 0.50
+            sim.speed > 180.0 -> 0.70
+            else -> 0.85
         }
         return AiTargets(
             current = current,
-            phase = sim.optimalPhase.coerceIn(0.0, 1.0),
-            cooling = 1.0,
+            phase = sim.optimalPhase,
+            cooling = cooling,
             vacuum = vacuum,
             nose = nose,
-            reason = "autopilot lokal: parameter aman tercepat"
+            reason = "autopilot lokal: jelajah aman ±330 m/s, risiko dijaga rendah"
         )
     }
 
     /**
-     * Pagar pengaman: paksa target AI eksternal tetap di dalam wilayah aman
-     * dan cepat, apa pun jawaban modelnya.
+     * Pagar pengaman: paksa target AI eksternal tetap di dalam selubung
+     * operasi nyata, apa pun jawaban modelnya.
      */
     fun guard(sim: Sim, t: AiTargets): AiTargets {
         val local = localTargets(sim)
         return AiTargets(
-            // arus boleh diatur AI, tapi tidak di atas batas aman suhu
-            current = min(t.current, local.current).coerceIn(0.0, 1.0),
-            // fase harus dekat titik optimum, kalau tidak dorongan runtuh
+            current = min(t.current, max(local.current, 0.45)).coerceIn(0.0, 1.0),
             phase = t.phase.coerceIn(
-                max(0.0, sim.optimalPhase - 0.10),
-                min(1.0, sim.optimalPhase + 0.10)
+                max(0.0, sim.optimalPhase - 0.08),
+                min(1.0, sim.optimalPhase + 0.08)
             ),
-            // pendingin minimal 70% supaya koil tidak kepanasan
-            cooling = max(t.cooling, 0.7).coerceIn(0.0, 1.0),
-            // vakum tidak boleh di bawah kebutuhan tekanan dinamis
-            vacuum = max(t.vacuum, local.vacuum).coerceIn(0.0, 1.0),
-            // saat panas aerodinamis besar, hidung dipaksa tumpul
-            nose = if (sim.tempC > 300.0 || sim.qAero > 5e6) min(t.nose, 0.3)
+            cooling = if (sim.tempCoil > 80.0) max(t.cooling, 0.65)
+            else t.cooling.coerceIn(0.15, 1.0),
+            vacuum = max(t.vacuum, local.vacuum - 0.05).coerceIn(0.0, 1.0),
+            nose = if (sim.tempSkin > 90.0) min(t.nose, 0.35)
             else t.nose.coerceIn(0.0, 1.0),
             reason = t.reason
         )
@@ -139,16 +139,25 @@ object AiPilot {
         sim: Sim
     ): AiTargets {
         val state = JSONObject()
-            .put("beta_fraction_of_light_speed", sim.beta)
-            .put("gamma_lorentz_factor", sim.gamma)
             .put("speed_m_per_s", sim.speed)
-            .put("temperature_c", sim.tempC)
-            .put("integrity_0_to_1", sim.integrity)
-            .put("battery_percent", sim.energy / Sim.E_CAP * 100.0)
+            .put("speed_km_per_h", sim.speed * 3.6)
+            .put("mach", sim.mach)
+            .put("longitudinal_accel_m_per_s2", sim.accel)
+            .put("lateral_accel_m_per_s2", sim.lateralAccel)
+            .put("tube_pressure_pa", sim.pressure)
+            .put("dynamic_pressure_pa", sim.dynQ)
+            .put("coil_temperature_c_limit_150", sim.tempCoil)
+            .put("skin_temperature_c", sim.tempSkin)
+            .put("battery_temperature_c", sim.tempBatt)
+            .put("battery_percent_50kwh_pack", sim.soc * 100.0)
             .put("battery_net_watts_positive_means_draining", sim.pBatt)
-            .put("track_charging_watts_while_moving", sim.pRegen)
-            .put("dynamic_pressure_fraction_of_structural_limit", sim.dynQ / Sim.Q_MAX)
-            .put("phase_efficiency_0_to_1", sim.efficiency)
+            .put("inductive_pickup_watts", sim.pRegen)
+            .put("levitation_gap_mm_nominal_10", sim.gapMm)
+            .put("stress_ratio_design_1", sim.stressRatio)
+            .put("critical_failure_risk_percent_per_hour", sim.riskPerHour * 100.0)
+            .put("mission_failure_probability_percent", sim.missionFailureProb * 100.0)
+            .put("active_fault", sim.activeFault)
+            .put("phase_efficiency", sim.efficiency)
             .put("optimal_phase_0_to_1", sim.optimalPhase)
             .put(
                 "current_parameters_0_to_1", JSONObject()
@@ -159,11 +168,13 @@ object AiPilot {
                     .put("nose", sim.nose)
             )
 
-        val system = "You control a relativistic maglev capsule in a physics game. " +
-            "Goal: reach the highest possible gamma as fast as possible without destroying the capsule. " +
-            "Keep temperature below 400 C and dynamic pressure below 0.8 of the structural limit. " +
-            "The battery charges from the track while the capsule moves, faster at higher speed, " +
-            "so power is not a reason to slow down. " +
+        val system = "You control a real-physics maglev capsule in a vacuum tube test ring. " +
+            "Goal: cruise near 330 m/s as safely as possible. Hard limits: coil below 120 C " +
+            "(NdFeB magnets demagnetize irreversibly above about 150 C), battery below 55 C, " +
+            "lateral acceleration below 9 m/s2, levitation gap above 3.5 mm, tube pressure " +
+            "roughly 50-400 Pa. Failure probability rises exponentially when limits are pushed, " +
+            "so do not use full current unless it is needed. The battery only charges from " +
+            "surplus inductive pickup power, at most 50 kW. " +
             "Reply with ONLY a JSON object, no markdown, with numeric fields current, phase, cooling, " +
             "vacuum, nose (each 0 to 1) and a short reason string in Indonesian."
 
