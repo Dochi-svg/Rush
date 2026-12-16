@@ -22,7 +22,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      # Runner sudah membawa Android SDK (ANDROID_HOME). Cukup terima lisensi
+      # dan pastikan platform + build-tools yang dipakai proyek tersedia.
+      - name: Siapkan Android SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(ls -d $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager | tail -n1)"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0"
 
       # AGP 8.5.2 butuh Gradle 8.7+, jadi tidak perlu gradle wrapper di repo
       - uses: gradle/actions/setup-gradle@v4
@@ -42,3 +49,5 @@ jobs:
         with:
           name: maglev-rush-${{ inputs.build_type }}
           path: app/build/outputs/apk/**/*.apk
+
+
